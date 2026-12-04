@@ -76,7 +76,8 @@ export class LegacyHints {
       recipe={kind:'hint-create',effect:'mutation',method:'POST',path,body:new URLSearchParams([...body].map(([name,value])=>[name,value.replace(/\r\n|\r|\n/g,'\r\n')])).toString()};
     }
     const fresh=await this.#context.level(levelId,init.signal??undefined);if(fresh.level_number!==level.level_number)return new Response(null,{status:409});
-    try{await this.#context.dispatch(recipe,init.signal??undefined);}catch{/* One request only. Read back independently. */}
+    let dispatchUncertain=false;
+    try{await this.#context.dispatch(recipe,init.signal??undefined);}catch(error){if(error instanceof AuthoringApiError&&error.code==='human-verification-required')throw error;dispatchUncertain=true;/* One request only. Read back independently. */}
     try {
       const afterLevel=await this.#context.level(levelId,init.signal??undefined);if(afterLevel.level_number!==level.level_number)throw new Error();const after=await this.#listing(levelId,init.signal??undefined),rows=[...after.helps,...after.penalty_helps];
       const omit=(values:Record<string,unknown>[],target:number)=>values.filter(row=>row.help_id!==target);
@@ -86,7 +87,7 @@ export class LegacyHints {
       if(actual.is_penalty!==penalty||JSON.stringify(allBefore)!==JSON.stringify(omit(rows,Number(actual.help_id))))throw new Error();
       const exact=await this.#exact(afterLevel,Number(actual.help_id),penalty,init.signal??undefined),changes=['NewPrompt','NewPromptTimeoutDays','NewPromptTimeoutHours','NewPromptTimeoutMinutes','NewPromptTimeoutSeconds','btnAdd.x','btnAdd.y',...(penalty?['txtPenaltyComment','PenaltyPromptHours','PenaltyPromptMinutes','PenaltyPromptSeconds','chkRequestPenaltyConfirm']:[])];
       if(!legacyFormPreserved(form,exact.form,changes))throw new Error();return Response.json(actual,{status:201});
-    }catch{throw new AuthoringApiError('unknown-after-dispatch');}
+    }catch(error){if(error instanceof AuthoringApiError&&error.code==='human-verification-required'){if(dispatchUncertain)Object.assign(error,{dispatchUncertain:true});throw error;}throw new AuthoringApiError('unknown-after-dispatch');}
   }
   async request(path:string,init:RequestInit={}):Promise<Response|undefined> {
     const collection=path.match(new RegExp(`^/admin/games/${this.#context.binding.gameId}/levels/([1-9]\\d*)/helps$`)),method=(init.method??'GET').toUpperCase();if(collection&&['GET','POST'].includes(method))return this.#crud(Number(collection[1]),undefined,method,init);
@@ -98,6 +99,7 @@ export class LegacyHints {
     let patch:any;try{patch=JSON.parse(String(init.body));}catch{throw new AuthoringApiError('unsupported');}
     const allowed=['help_text','timeout','is_penalty','for_member_id','for_user_id','for_team_id',...(ref.penalty?['penalty_comment','penalty_time','request_penalty_confirm']:[])];
     if(!patch||typeof patch!=='object'||Array.isArray(patch)||!Object.keys(patch).length||Object.keys(patch).some(key=>!allowed.includes(key))||['for_member_id','for_user_id','for_team_id'].some(key=>patch[key]!==undefined&&patch[key]!==0)||patch.is_penalty!==undefined&&patch.is_penalty!==ref.penalty)throw new AuthoringApiError('unsupported');
+    if(before.form.replaceNewlines)throw new AuthoringApiError('unsupported');
     for(const key of ['help_text','penalty_comment'])if(patch[key]!==undefined&&(typeof patch[key]!=='string'||patch[key].length>100000))throw new AuthoringApiError('unsupported');
     for(const key of ['timeout','penalty_time'])if(patch[key]!==undefined&&(!Number.isSafeInteger(patch[key])||patch[key]<0))throw new AuthoringApiError('unsupported');
     if(patch.request_penalty_confirm!==undefined&&typeof patch.request_penalty_confirm!=='boolean')throw new AuthoringApiError('unsupported');
@@ -111,7 +113,8 @@ export class LegacyHints {
     if(patch.request_penalty_confirm===true&&!controls.some(([name])=>name==='chkRequestPenaltyConfirm'))controls.push(['chkRequestPenaltyConfirm',before.form.checkboxValues.chkRequestPenaltyConfirm]);
     const fresh=await this.#context.level(levelId,init.signal??undefined);if(fresh.level_number!==level.level_number)return new Response(null,{status:409});
     const body=new URLSearchParams(controls.map(([name,value])=>[name,value.replace(/\r\n|\r|\n/g,'\r\n')])).toString();
-    try{await this.#context.dispatch({kind:'hint-update',effect:'mutation',method:'POST',path:before.path,body},init.signal??undefined);}catch{/* Verify independently, never repeat the POST. */}
+    let dispatchUncertain=false;
+    try{await this.#context.dispatch({kind:'hint-update',effect:'mutation',method:'POST',path:before.path,body},init.signal??undefined);}catch(error){if(error instanceof AuthoringApiError&&error.code==='human-verification-required')throw error;dispatchUncertain=true;/* Verify independently, never repeat the POST. */}
     try {
       const afterLevel=await this.#context.level(levelId,init.signal??undefined);if(afterLevel.level_number!==level.level_number)throw new Error();
       const afterRefs=await this.#refs(afterLevel,init.signal??undefined);if(!afterRefs.some(row=>row.id===id&&row.penalty===ref.penalty))throw new Error();
@@ -120,6 +123,6 @@ export class LegacyHints {
       const expectedRow={...before.row,...patch};delete expectedRow._authoring_revision;delete expectedRow._authoring_preservation;
       for(const [key,value] of Object.entries(expectedRow))if(after.row[key]!==(['help_text','penalty_comment'].includes(key)&&typeof value==='string'?legacyText(value):value))throw new Error();
       return Response.json(after.row);
-    }catch{throw new AuthoringApiError('unknown-after-dispatch');}
+    }catch(error){if(error instanceof AuthoringApiError&&error.code==='human-verification-required'){if(dispatchUncertain)Object.assign(error,{dispatchUncertain:true});throw error;}throw new AuthoringApiError('unknown-after-dispatch');}
   }
 }

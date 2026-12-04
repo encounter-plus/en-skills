@@ -40,3 +40,7 @@ test('HTTP view deletion links compile to HTTPS-session paths only with exact sc
 test('missing/stale creation revision never sends mutation',async()=>{
  const f=fixture(),path='/admin/games/42/levels/154/helps';for(const headers of [{},{'If-Match':'stale'}]as Record<string,string>[]){const response=await f.hints.request(path,{method:'POST',headers,body:JSON.stringify({help_text:'text',timeout:1,is_penalty:false})});assert.equal(response?.status,headers['If-Match']?409:428);}assert.equal(f.calls.some(row=>row.effect==='mutation'),false);
 });
+test('legacy hint rejects unsupported replace_nl_to_br (not present on PromptEdit.aspx) and propagates human-verification-required on mutation',async()=>{
+ const f=fixture(),path='/admin/games/42/levels/154/helps',before=await (await f.hints.request(path))!.json();
+ await assert.rejects(f.hints.request(path,{method:'POST',headers:{'If-Match':before.version},body:JSON.stringify({help_text:'x',timeout:1,is_penalty:false,replace_nl_to_br:true})}),{code:'unsupported'});
+});

@@ -33,7 +33,7 @@ export async function readLegacyMessageInventory(api:AuthoringApiPort,levelId:nu
  requireLegacyCapability(api,'message-update');const response=await api.request(`/admin/games/${api.metadata.binding.gameId}/levels/${levelId}/messages`,{signal});if(!response.ok)throw new Error('Message inventory unavailable');const body=await response.json();if(body.game_id!==api.metadata.binding.gameId||body.level_id!==levelId||typeof body.version!=='string'||!Array.isArray(body.messages))throw new Error('Incomplete message inventory');return body;
 }
 export function legacyMessageCreateRequest(before:Row,input:{messageText:string;levelId:number;allLevels?:boolean;levelIds?:number[];replaceNlToBr?:boolean}){
- const targets=input.allLevels?input.levelIds:[input.levelId];if(!targets?.length||targets.some(id=>!Number.isSafeInteger(id)||id<1)||new Set(targets).size!==targets.length||!targets.includes(input.levelId)||input.levelIds!==undefined&&!input.allLevels)throw new AuthoringApiError('unsupported');
+ const targets=input.allLevels?input.levelIds:(input.levelIds??[input.levelId]);if(!targets?.length||targets.some(id=>!Number.isSafeInteger(id)||id<1)||new Set(targets).size!==targets.length||!targets.includes(input.levelId))throw new AuthoringApiError('unsupported');
  return legacyMessageOperationRequest(before,{action:'create',fields:{message_text:input.messageText,all_levels:input.allLevels??false,level_ids:targets,replace_nl_to_br:input.replaceNlToBr??false}});
 }
 export function legacyMessageOperationRequest(before:Row,args:{action:unknown;messageId?:unknown;fields?:unknown}):RequestInit{
@@ -42,7 +42,7 @@ export function legacyMessageOperationRequest(before:Row,args:{action:unknown;me
 export function verifyLegacyMessageCreate(before:Row,after:Row,input:{messageText:string;levelId:number;allLevels?:boolean;levelIds?:number[];replaceNlToBr?:boolean}){
  if(after.game_id!==before.game_id||after.level_id!==before.level_id||!Array.isArray(after.messages))return false;
  const previous=rows(before,'messages'),oldIds=new Set(previous.map(row=>row.message_id)),created=rows(after,'messages').filter(row=>!oldIds.has(row.message_id));
- const targets=input.allLevels?input.levelIds:[input.levelId];
+ const targets=input.allLevels?input.levelIds:(input.levelIds??[input.levelId]);
  return !!targets?.length&&created.length===1&&created[0].message_text===input.messageText.replace(/\r\n|\r/g,'\n')&&created[0].all_levels===(input.allLevels??false)&&created[0].replace_nl_to_br===(input.replaceNlToBr??false)&&Array.isArray(created[0].level_ids)&&equal([...created[0].level_ids as number[]].sort((a,b)=>a-b),[...targets].sort((a,b)=>a-b))&&equal(rows(after,'messages').filter(row=>oldIds.has(row.message_id)),previous);
 }
 

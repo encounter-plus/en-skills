@@ -35,3 +35,19 @@ test('stale, unsupported and uncertain changes never replay',async()=>{
 });
 
 test('create sector and several literal answers in one verified mutation',async()=>{const f=fixture(),before=await(await f.api.request(path))!.json();const result=await(await f.api.request(path,{method:'POST',headers:{'If-Match':before.version},body:JSON.stringify({sector_name:'Batch',new_answers:['001 & literal','002','туалет']})}))!.json();assert.deepEqual(result.answers.filter((a:any)=>a.sector_id===73).map((a:any)=>a.answer_text),['001 & literal','002','туалет']);assert.equal(f.requests.filter(r=>r.effect==='mutation').length,1);});
+
+test('unnamed sector supports empty string create/clear, rejects whitespace-only, and reads without renamesector link',async()=>{
+ const f=fixture(),before=await(await f.api.request(path))!.json();
+ await assert.rejects(f.api.request(path+'/71',{method:'PUT',headers:{'If-Match':before.version},body:JSON.stringify({sector_name:'   '})}),{code:'unsupported'});
+ const cleared=await(await f.api.request(path+'/71',{method:'PUT',headers:{'If-Match':before.version},body:JSON.stringify({sector_name:''})}))!.json();
+ assert.equal(cleared.sectors.find((s:any)=>s.sector_id===71).sector_name,'');
+ assert.equal(f.rows[0].code,'001 & code');
+ const created=await(await f.api.request(path,{method:'POST',headers:{'If-Match':cleared.version},body:JSON.stringify({sector_name:'',new_answers:['0427','04 27']})}))!.json();
+ assert.equal(created.sectors.find((s:any)=>s.sector_id===created.created_sector_id).sector_name,'');
+ // Empty unnamed sector without renamesector link still reads cleanly
+ const binding=authoringBinding('fixture.en.cx',42,'unnamed-empty'),base='/Administration/Games/LevelEditor.aspx?level=1&amp;gid=42';
+ const noRenameHtml=`<div id="divSectorEditorTemplate"><input name="txtSectorName"><input name="updatesector"></div><form method="post" action="${base}"><div id="divSectorEdit_71"></div><div id="divSectorManage_71"><span id="ctl01_SectorsRepeater_ctl00_lblSectorName"></span><a href="${base}&amp;swanswers=1&amp;delsector=71">delete</a></div></form><div id="divSectorsAnswersAdd_71"><form method="post" action="${base}"><div id="divSectorsAddAnswersRows_71"></div><input type="image" name="ctl01_SectorsRepeater_ctl00_pnlNewAnswers_btnSave"><input type="hidden" name="ddlSector" value="71"><input type="hidden" name="saveanswers" value="1"></form></div>`;
+ const unnamedApi=new LegacySectors({binding,currentBinding:async()=>binding,dispatch:async recipe=>({status:200,url:'https://fixture.en.cx'+recipe.path,html:recipe.kind==='level-index'?'<form name="LevelsCreateForm"></form><table><tr><td><input name="txtLevelName_9" value="Level"><a href="/Administration/Games/LevelEditor.aspx?gid=42&amp;level=1">edit</a></td></tr></table>':noRenameHtml})});
+ const readUnnamed=await(await unnamedApi.request(path))!.json();
+ assert.deepEqual(readUnnamed.sectors,[{sector_id:71,sector_name:''}]);
+});

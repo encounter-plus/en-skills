@@ -14,6 +14,15 @@ const durations={reward_seconds:['txtHours','txtMinutes','txtSeconds'],delay_sec
 const timingToggles={absolute_enabled:['txtValidFrom','txtValidTo'],delay_enabled:durations.delay_seconds,relative_enabled:durations.relative_seconds}as const;
 const timingControls=Object.values(timingToggles).flat()as readonly string[];
 const mapped=(name:string)=>Object.values(scalar).includes(name as never)||Object.values(flags).includes(name as never)||Object.values(durations).flat().includes(name as never)||name==='rbAllLevels'||/^level_[1-9]\d*$/.test(name)||/^answer_-?[1-9]\d*$/.test(name)||['btnAdd','btnUpdate'].includes(name);
+const usDate=/^\d{1,2}\/\d{1,2}\/\d{4} \d{1,2}:\d{2}:\d{2} [AP]M$/;
+const ruDate=/^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}$/;
+const ruLocaleDomain=(domain:string)=>/^(?:cp|moscow|spb|dozorekb|novosib|kazan|ekb|nn|samara|perm|omsk|ufa|voronezh|rostov|krasnodar|sochi|minsk|almaty)\.en\.cx$/i.test(domain)||/\.ru$/i.test(domain);
+const validAbsoluteDate=(value:string,observed?:string,domain?:string)=>{
+ if(observed&&usDate.test(observed))return usDate.test(value);
+ if(observed&&ruDate.test(observed))return ruDate.test(value);
+ if(domain&&ruLocaleDomain(domain))return ruDate.test(value);
+ return usDate.test(value)||ruDate.test(value);
+};
 async function hash(binding:AuthoringBinding,kind:string,value:unknown){const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify({binding,kind,value})));return 'legacy-observed:'+kind+':'+Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');}
 async function preservation(binding:AuthoringBinding,form:ExtraForm){return hash(binding,'bonus-preserved',{
  controls:form.fields.filter(row=>!mapped(row.name)&&!row.name.startsWith('__')),
@@ -31,7 +40,7 @@ export class LegacyBonuses {
   for(const node of extraNodes(root))for(const key of ['href','onclick']){const raw=extraAttr(node,key);if(!raw||!raw.includes('BonusEdit.aspx'))continue;const candidates=raw.includes('GameEditor(')?[...raw.matchAll(/['"]([^'"]*BonusEdit\.aspx[^'"]*)['"]/g)].map(row=>row[1]):[raw];
    for(const value of candidates){let url:URL;try{url=new URL(value,`https://${this.#binding.domain}/Administration/Games/`);}catch{return extraFail();}const keys=[...url.searchParams.keys()];if(url.origin!==`https://${this.#binding.domain}`||url.pathname!=='/Administration/Games/BonusEdit.aspx'||url.searchParams.get('gid')!==String(this.#binding.gameId)||url.searchParams.get('level')!==String(level.level_number)||new Set(keys).size!==keys.length||keys.some(k=>!['gid','level','bonus','action'].includes(k)))return extraFail();const action=url.searchParams.get('action');if(action==='add'&&!url.searchParams.has('bonus'))add=true;else if(['view','edit'].includes(action??'')&&/^[1-9]\d*$/.test(url.searchParams.get('bonus')??'')){ids.add(number(Number(url.searchParams.get('bonus')),1));}else return extraFail();}
   }
-  if(ids.size>200||!ids.size&&!add)return extraFail();return {ids:[...ids].sort((a,b)=>a-b),add};
+  if(!ids.size&&!add)return extraFail();return {ids:[...ids].sort((a,b)=>a-b),add};
  }
  async #exact(level:Level,id:number|undefined,signal?:AbortSignal){
   const path=this.#url(level,id,id===undefined?'add':'edit'),page=await this.#dispatch({kind:'bonus-form-read',effect:'read',method:'GET',path},signal),form=extraForm(page,this.#binding,path,['ddlBonusFor','txtBonusName','txtTask','rbAllLevels','txtHelp',...Object.values(flags),...Object.values(durations).flat(),'txtValidFrom','txtValidTo'],name=>name===(id===undefined?'btnAdd':'btnUpdate'),'/Administration/Games/BonusEdit.aspx');
@@ -70,7 +79,8 @@ export class LegacyBonuses {
   const expected=structuredClone(row),body=new URLSearchParams(form.controls),changed:string[]=[];
   const disabled=(name:string)=>{const toggle=Object.entries(timingToggles).find(([,names])=>(names as readonly string[]).includes(name));return toggle&&typeof patch[toggle[0]]==='boolean'?!patch[toggle[0]]:form.fields.find(field=>field.name===name)?.disabled;};
   const set=(name:string,value:string)=>{body.set(name,value);changed.push(name);};
-  for(const [key,name]of Object.entries(scalar))if(Object.hasOwn(patch,key)){const value=text(patch[key]);if(disabled(name)||key.startsWith('absolute_')&&value!==''&&!/^\d{1,2}\/\d{1,2}\/\d{4} \d{1,2}:\d{2}:\d{2} [AP]M$/.test(value))throw new AuthoringApiError('unsupported');expected[key]=value;set(name,value);}
+  const observedDate=String(row.absolute_from||row.absolute_to||'');
+  for(const [key,name]of Object.entries(scalar))if(Object.hasOwn(patch,key)){const value=text(patch[key]);if(key==='bonus_name'&&value.length>0&&!value.trim())throw new AuthoringApiError('unsupported');if(disabled(name)||key.startsWith('absolute_')&&value!==''&&!validAbsoluteDate(value,observedDate,this.#binding.domain))throw new AuthoringApiError('unsupported');expected[key]=value;set(name,value);}
   for(const [key,name]of Object.entries(flags))if(Object.hasOwn(patch,key)){if(typeof patch[key]!=='boolean')return extraFail();expected[key]=patch[key];changed.push(name);body.delete(name);if(patch[key]){const field=form.fields.find(field=>field.name===name)!;if(field.disabled)return extraFail();body.set(name,field.values[0]);}}
   for(const [key,names]of Object.entries(durations))if(Object.hasOwn(patch,key)){let value=number(patch[key]);expected[key]=value;for(const [index,unit]of [3600,60,1].entries()){const field=form.fields.find(field=>field.name===names[index]);if(!field||disabled(names[index]))throw new AuthoringApiError('unsupported');set(names[index],String(Math.floor(value/unit)));value%=unit;}}
   for(const [key,names]of Object.entries(timingToggles))if(Object.hasOwn(patch,key)){const states=expected._authoring_timing_disabled as Record<string,boolean>;for(const name of names){states[name]=!patch[key];changed.push(name);if(patch[key]){if(!body.has(name))body.set(name,extraValue(form,name));}else body.delete(name);}}
@@ -104,7 +114,8 @@ export class LegacyBonuses {
    recipe={kind:'bonus-write',effect:'mutation',method:'POST',path:exact.form.action,body:new URLSearchParams([...merged.body].map(([key,value])=>[key,value.replace(/\r\n|\r|\n/g,'\r\n')])).toString()};
   }
   if((await this.#level(level.level_id,signal)).level_number!==level.level_number)return Response.json({error:'conflict'},{status:409});
-  try{await this.#dispatch(recipe,signal);}catch{/* Reconcile once without retry. */}
+  let dispatchUncertain=false;
+  try{await this.#dispatch(recipe,signal);}catch(error){if(error instanceof AuthoringApiError&&error.code==='human-verification-required')throw error;dispatchUncertain=true;/* Reconcile once without retry. */}
   try{
    const fresh=await this.#level(level.level_id,signal);if(fresh.level_number!==level.level_number)throw new Error();
    let after:{bonuses:Row[]};let verifiedForm:ExtraForm|undefined;
@@ -121,6 +132,6 @@ export class LegacyBonuses {
    const retained=merged.expected.answers;if(!retained.every(answer=>row.answers.some(actual=>actual.answer_id===answer.answer_id&&actual.answer_text===answer.answer_text)))throw new Error();const additions=row.answers.filter(actual=>!retained.some(answer=>answer.answer_id===actual.answer_id));if(additions.some(answer=>exact.row.answers.some(old=>old.answer_id===answer.answer_id))||JSON.stringify(additions.map(answer=>answer.answer_text))!==JSON.stringify(merged.newAnswers))throw new Error();
    const result=verifiedForm?{form:verifiedForm}:await this.#exact(fresh,target,signal);if(!extraPreserved(exact.form,result.form,[...merged.changed,'btnAdd.x','btnAdd.y','btnUpdate.x','btnUpdate.y',...exact.form.fields.filter(field=>/^answer_-\d+$/.test(field.name)).map(field=>field.name),...result.form.fields.filter(field=>/^answer_[1-9]\d*$/.test(field.name)&&!exact.form.fields.some(old=>old.name===field.name)).map(field=>field.name)]))throw new Error();
    return Response.json(creationOnly?{...row,verification_scope:'created-bonus-and-membership',warnings:['sibling-content-not-reread']} :row,{status:id===undefined?201:200});
-  }catch{throw new AuthoringApiError('unknown-after-dispatch');}
+  }catch(error){if(error instanceof AuthoringApiError&&error.code==='human-verification-required'){if(dispatchUncertain)Object.assign(error,{dispatchUncertain:true});throw error;}throw new AuthoringApiError('unknown-after-dispatch');}
  }
 }

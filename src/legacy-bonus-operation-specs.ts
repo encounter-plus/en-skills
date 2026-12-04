@@ -1,6 +1,7 @@
 import type {LegacyOperationSpec} from './operation-contract.ts';
 import type {AuthoringApiPort} from './authoring-api.ts';
 const strings=['bonus_name','bonus_text','help_text','absolute_from','absolute_to'],flags=['is_negative','absolute_enabled','delay_enabled','relative_enabled','all_levels'],seconds=['reward_seconds','delay_seconds','relative_seconds'];
+const validAbsoluteDate=(value:string)=>/^\d{1,2}\/\d{1,2}\/\d{4} \d{1,2}:\d{2}:\d{2} [AP]M$/.test(value)||/^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}$/.test(value);
 const integer=(value:unknown,min=0)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=min;
 const properties={...Object.fromEntries(strings.map(key=>[key,{type:'string',maxLength:100000}])),...Object.fromEntries(flags.map(key=>[key,{type:'boolean'}])),...Object.fromEntries(seconds.map(key=>[key,{type:'integer',minimum:0}])),level_ids:{type:'array',items:{type:'integer',minimum:1},uniqueItems:true},answers:{type:'array',items:{type:'object',additionalProperties:false,properties:{answer_id:{type:'integer',minimum:1},answer_text:{type:'string',minLength:1,maxLength:100000}},required:['answer_id','answer_text']}},new_answers:{type:'array',maxItems:9,items:{type:'string',minLength:1,maxLength:100000}},delete_answer_ids:{type:'array',uniqueItems:true,items:{type:'integer',minimum:1}}};
 const required=['bonus_name','bonus_text','help_text','reward_seconds','is_negative','all_levels','level_ids','new_answers'];
@@ -11,7 +12,8 @@ function validateFields(input:Record<string,unknown>,create:boolean){
  const fields=input.fields as Record<string,unknown>;if(!fields||typeof fields!=='object'||Array.isArray(fields)||!Object.keys(fields).length||Object.keys(fields).some(key=>!Object.hasOwn(properties,key))||create&&required.some(key=>!Object.hasOwn(fields,key)))throw new Error('Specify exact bonus fields');
  for(const [key,value]of Object.entries(fields)){
   if(strings.includes(key)&&(typeof value!=='string'||value.length>100000)||flags.includes(key)&&typeof value!=='boolean'||seconds.includes(key)&&!integer(value))throw new Error('Invalid bonus field');
-  if(['absolute_from','absolute_to'].includes(key)&&value!==''&&(typeof value!=='string'||!/^\d{1,2}\/\d{1,2}\/\d{4} \d{1,2}:\d{2}:\d{2} [AP]M$/.test(value)))throw new Error('Use the exact native date format, never ISO');
+  if(key==='bonus_name'&&typeof value==='string'&&value.length>0&&!value.trim())throw new Error('Bonus name cannot be whitespace-only; use "" to leave unnamed');
+  if(['absolute_from','absolute_to'].includes(key)&&value!==''&&(typeof value!=='string'||!validAbsoluteDate(value)))throw new Error('Use the exact native date format (DD.MM.YYYY HH:mm:ss or M/D/YYYY h:mm:ss AM/PM), never ISO');
   if(['level_ids','delete_answer_ids'].includes(key)&&(!Array.isArray(value)||value.some(row=>!integer(row,1))||new Set(value).size!==value.length))throw new Error('Use explicit persistent IDs');
   if(key==='new_answers'&&(!Array.isArray(value)||value.length>9||value.some(row=>typeof row!=='string'||!row||row.length>100000)))throw new Error('Invalid literal new bonus answers');
   if(key==='answers'&&(!Array.isArray(value)||value.some(row=>!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).sort().join(',')!=='answer_id,answer_text'||!integer(row.answer_id,1)||typeof row.answer_text!=='string'||!row.answer_text||row.answer_text.length>100000)))throw new Error('Update answers by exact ID; explicit deletion is separate');

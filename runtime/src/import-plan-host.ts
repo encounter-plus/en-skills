@@ -19,7 +19,7 @@ export function runtimePlanHost(ops:EncounterOperations):PlanHost{
   async create(gameId){await port(gameId);return await ops.createLevel({gameId,count:1,confirmed:true}) as {status?:string;created?:{level_id:number}[]};},
   async read(gameId,levelId,resource){const api=await port(gameId);if(resource==='messages'){const r=await api.request(`/admin/games/${gameId}/levels/${levelId}/messages`);if(!r.ok)throw Error('Organizer message read unavailable');return await r.json() as Data;}return readLevelContent(ops,{gameId,levelId,resource:resource as ContentResource,includeText:true});},
   async write(gameId,levelId,resource,fields,expectedVersion){await port(gameId);return writeLevelContent(ops,{gameId,levelId,resource:resource as ContentResource,fields,expectedVersion,confirmed:true});},
-  async message(gameId,levelId,messageText,levelIds,allLevels=true){await port(gameId);await ops.postMessage({gameId,levelId,messageText,allLevels,...(allLevels?{levelIds}:{}),replaceNlToBr:false});},
+  async message(gameId,levelId,messageText,levelIds,allLevels=true,replaceNlToBr=false){await port(gameId);await ops.postMessage({gameId,levelId,messageText,allLevels,...(allLevels||levelIds.length>1?{levelIds}:{}),replaceNlToBr});},
   async answer(gameId,levelId,sectorId,answerText){await port(gameId);await ops.addAnswerAlias({gameId,levelId,sectorId,answerText,forMemberId:0});},
   async asset(gameId,asset,upload){const api=await port(gameId);if(upload){if(!ops.host.writesEnabled())throw planError('writes-disabled','Host disabled writes');await ops.host.saveSnapshot({operation:'upload-import-asset',gameId,filename:asset.filename,binding:api.metadata.binding});}return gameAsset(api,asset,upload);},
  };

@@ -39,7 +39,9 @@ export class LegacyFiles {
     if(path===`/admin/games/${this.#binding.gameId}/files/upload`&&(init.method??'GET').toUpperCase()==='POST'){
       if(!this.#session.supportsFileUpload)throw new AuthoringApiError('unsupported');
       const input=JSON.parse(String(init.body)) as {filename:string;mime:string;base64:string};
-      if(!/^[-\w.]+\.(css|png|jpg|gif)$/.test(input.filename)||!['text/css','image/png','image/jpeg','image/gif'].includes(input.mime)||typeof input.base64!=='string'||input.base64.length>14_000_000)throw new AuthoringApiError('unsupported');
+      const extMatch=typeof input.filename==='string'?input.filename.match(/^[-\w.]+\.(css|js|png|jpg|gif)$/):null;
+      const allowedMimes:Record<string,string[]>={css:['text/css'],js:['text/javascript','application/javascript'],png:['image/png'],jpg:['image/jpeg'],gif:['image/gif']};
+      if(!extMatch||!allowedMimes[extMatch[1]]?.includes(input.mime)||typeof input.base64!=='string'||input.base64.length>14_000_000)throw new AuthoringApiError('unsupported');
       if(!sameAuthoringBinding(this.#binding,await this.#session.currentBinding()))throw new AuthoringApiError('session-changed');
       const native=`/Administration/Games/FileUploader.aspx?gid=${this.#binding.gameId}`;
       const page=await this.#session.dispatch({kind:'file-inventory-read',effect:'read',method:'GET',path:native},init.signal??undefined);

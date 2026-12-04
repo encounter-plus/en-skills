@@ -212,7 +212,7 @@ export class LegacyObservations {
         for(let page=1;page<=total;page++){const path=`/GamePlayers.aspx?gid=${this.#binding.gameId}&status=1${page===1?'':'&page='+page}`;
           const roster=parseLegacyRoster(await this.#dispatch({kind:'players-read',effect:'read',method:'GET',path},init.signal??undefined),this.#binding,'team',page);
           if(page===1)total=roster.totalPages;else if(total!==roster.totalPages)return fail();if(roster.rows.some(row=>row.id===fields!.playerId))found=true;
-        }}catch(error){if(init.signal?.aborted||error instanceof AuthoringApiError&&error.code==='session-changed')throw error;return json({error:'recipient-team-identity-unverified'},422);}
+        }}catch(error){if(init.signal?.aborted||error instanceof AuthoringApiError&&['session-changed','human-verification-required'].includes(error.code))throw error;return json({error:'recipient-team-identity-unverified'},422);}
         if(!found)return json({error:'recipient-team-identity-unverified'},422);
       }
       if(id!==undefined&&(form.current.teamId!==fields.playerId||form.current.levelId!==fields.levelId))return unsupported();
@@ -220,13 +220,14 @@ export class LegacyObservations {
     const target=method==='DELETE'?form!.deletePath!:`/GameBonusPenaltyTime.aspx?gid=${this.#binding.gameId}&action=${method==='POST'?'save':'update&correct='+id}`;
     const recipe:LegacyRecipe={kind:method==='DELETE'?'correction-delete':'correction-write',effect:'mutation',method:method==='DELETE'?'GET':'POST',path:target,...(fields&&form?{body:legacyCorrectionBody(form,fields)}:{})};
     // One dispatch only. A lost response still permits an independent read-back; it never permits a resend.
-    try{await this.#dispatch(recipe,init.signal??undefined);}catch{/* reconcile once below */}
-    let after:Awaited<ReturnType<LegacyObservations['corrections']>>;try{after=await this.corrections(init.signal??undefined);}catch{throw new AuthoringApiError('unknown-after-dispatch');}
+    let dispatchUncertain=false;
+    try{await this.#dispatch(recipe,init.signal??undefined);}catch(error){if(error instanceof AuthoringApiError&&error.code==='human-verification-required')throw error;dispatchUncertain=true;/* reconcile once below */}
+    let after:Awaited<ReturnType<LegacyObservations['corrections']>>;try{after=await this.corrections(init.signal??undefined);}catch(error){if(error instanceof AuthoringApiError&&error.code==='human-verification-required'){if(dispatchUncertain)Object.assign(error,{dispatchUncertain:true});throw error;}throw new AuthoringApiError('unknown-after-dispatch');}
     const removed=new Set(id?[id]:[]),others=(list:LegacyCorrection[])=>list.filter(row=>!removed.has(row.correct_id));
     if(method==='DELETE')return !after.items.some(row=>row.correct_id===id)&&JSON.stringify(others(before.items))===JSON.stringify(after.items)?new Response(null,{status:204}):json({status:'unknown'},502);
     const candidates=id===undefined?after.items.filter(row=>!before.items.some(old=>old.correct_id===row.correct_id)):after.items.filter(row=>row.correct_id===id);
     if(candidates.length!==1||!fields)throw new AuthoringApiError('unknown-after-dispatch');const actual=candidates[0];
-    let verified:CorrectionForm;try{verified=await this.#form(actual.correct_id,init.signal??undefined);}catch{throw new AuthoringApiError('unknown-after-dispatch');}
+    let verified:CorrectionForm;try{verified=await this.#form(actual.correct_id,init.signal??undefined);}catch(error){if(error instanceof AuthoringApiError&&error.code==='human-verification-required'){if(dispatchUncertain)Object.assign(error,{dispatchUncertain:true});throw error;}throw new AuthoringApiError('unknown-after-dispatch');}
     if(verified.current.teamId!==fields.playerId||verified.current.levelId!==fields.levelId||verified.current.seconds!==fields.seconds||verified.current.isBonus!==fields.isBonus||verified.current.comment!==fields.comment.replace(/\r\n/g,'\n'))throw new AuthoringApiError('unknown-after-dispatch');
     removed.add(actual.correct_id);if(JSON.stringify(others(before.items))!==JSON.stringify(others(after.items)))throw new AuthoringApiError('unknown-after-dispatch');
     return json({...actual,level_id:fields.levelId,correction_value:fields.isBonus?fields.seconds:-fields.seconds},method==='POST'?201:200);

@@ -241,7 +241,7 @@ export class EncounterOperations {
     const after = legacy ? asObject(await this.api.request("GET", hintPath), "hint response")
       : findEntity({...afterEditor!,helps:[...asArray(afterEditor!.helps),...asArray(afterEditor!.penalty_helps)]}, "helps", "help_id", input.helpId);
     if (Number(after.help_id) !== input.helpId) throw new Error("Hint identity mismatch");
-    if (input.helpText !== undefined) this.verify(after.help_text === input.helpText, "help_text was not persisted", { after });
+    if (input.helpText !== undefined) this.verify(after.help_text === (legacy?input.helpText.replace(/\r\n|\r/g,'\n'):input.helpText), "help_text was not persisted", { after });
     if (input.timeout !== undefined) this.verify(Number(after.timeout) === input.timeout, "hint timeout was not persisted", { after });
     return this.changeResult("update-hint", before, after, live, risk, response);
   }
@@ -340,7 +340,6 @@ export class EncounterOperations {
     replaceNlToBr?: boolean;
   }): Promise<unknown> {
     this.ensureWritesEnabled();
-    if(input.levelIds!==undefined&&input.allLevels!==true)throw new Error("Explicit levelIds currently requires allLevels:true");
     const beforeEditor = await this.getLevel(input.gameId, input.levelId);
     const live = await this.getLiveLevelState(input.gameId, levelNumber(beforeEditor));
     const risk = enforceRisk("post-message", live, true);
@@ -350,7 +349,7 @@ export class EncounterOperations {
     const body = {
       message_text: input.messageText,
       all_levels: input.allLevels ?? false,
-      level_ids: input.allLevels ? [] : [input.levelId],
+      level_ids: input.allLevels ? [] : (input.levelIds ?? [input.levelId]),
       replace_nl_to_br: input.replaceNlToBr ?? true,
     };
     const response = legacy&&inventory?await(await legacy.request(`/admin/games/${input.gameId}/levels/${input.levelId}/messages`,legacyMessageCreateRequest(inventory,input))).json():await this.api.request('POST',`/admin/games/${input.gameId}/levels/${input.levelId}/messages`,{body});

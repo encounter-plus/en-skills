@@ -33,7 +33,7 @@ export async function captureAuthoringExport(api:AuthoringApiPort,options:{maxLe
       const expectedLevel=path.match(/\/levels\/([1-9]\d*)\/editor$/)?.[1];
       if(declaredGames.some(value=>value!==binding.gameId)||expectedLevel&&declaredLevels.some(value=>value!==Number(expectedLevel)))throw new AuthoringApiError('invalid-scope');
       return {path,status:'captured',rawJson,value,sha256:await sha(rawJson)};
-    }catch(error){options.signal?.throwIfAborted();if(error instanceof AuthoringApiError&&['session-changed','invalid-scope'].includes(error.code))throw error;const unsupported=error instanceof AuthoringApiError&&error.code==='unsupported';if(!unsupported)halted=true;return {path,status:unsupported?'unsupported':'failed',error:error instanceof Error?error.message:'Read failed'};}
+    }catch(error){options.signal?.throwIfAborted();if(error instanceof AuthoringApiError&&['session-changed','human-verification-required','invalid-scope'].includes(error.code))throw error;const unsupported=error instanceof AuthoringApiError&&error.code==='unsupported';if(!unsupported)halted=true;return {path,status:unsupported?'unsupported':'failed',error:error instanceof Error?error.message:'Read failed'};}
   };
   const game=await read(`/admin/games/${binding.gameId}`),index=await read(`/admin/games/${binding.gameId}/levels`);reads.push(game,index);
   const indexValue=index.value as {levels?:unknown}|undefined;

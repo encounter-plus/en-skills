@@ -5,10 +5,10 @@ import {assetBytes,assetHash,planError,type Asset} from './import-plan.js';
 export async function gameAsset(api:AuthoringApiPort,a:Asset,upload:boolean,fetcher:typeof fetch=fetch){
  const bytes=assetBytes(a),hash=assetHash(a),ext=a.filename.slice(a.filename.lastIndexOf('.')),filename=a.filename.slice(0,-ext.length)+'-'+hash+ext;
  if(bytes.length===0||bytes.length>10*1024*1024)throw planError('asset-size','Resource must be 1 byte to 10 MiB');
- const mimeByExt:Record<string,string>={'.css':'text/css','.png':'image/png','.jpg':'image/jpeg','.gif':'image/gif'};
- if(mimeByExt[ext]!==a.mime)throw planError('asset-type','Filename and MIME differ');
+ const mimeByExt:Record<string,readonly string[]>={'.css':['text/css'],'.js':['text/javascript','application/javascript'],'.png':['image/png'],'.jpg':['image/jpeg'],'.gif':['image/gif']};
+ if(!mimeByExt[ext]?.includes(a.mime))throw planError('asset-type','Filename and MIME differ');
  if(a.encoding==='base64'&&bytes.toString('base64')!==a.content)throw planError('asset-encoding','Canonical base64 required');
- if(ext!=='.css'){const valid=ext==='.png'?bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])):ext==='.jpg'?bytes[0]===255&&bytes[1]===216&&bytes[2]===255:/^GIF8[79]a/.test(bytes.toString('ascii',0,6));if(!valid)throw planError('asset-type','Image signature does not match MIME');}
+ if(ext!=='.css'&&ext!=='.js'){const valid=ext==='.png'?bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])):ext==='.jpg'?bytes[0]===255&&bytes[1]===216&&bytes[2]===255:/^GIF8[79]a/.test(bytes.toString('ascii',0,6));if(!valid)throw planError('asset-type','Image signature does not match MIME');}
  const response=await api.request(`/admin/games/${api.metadata.binding.gameId}/files`);if(!response.ok)throw planError('asset-inventory','Cannot read game storage');
  const inventory=await response.json() as {storageBases?:string[]};
  if(inventory.storageBases?.length!==1)throw planError('asset-storage','Expected one observed storage base');

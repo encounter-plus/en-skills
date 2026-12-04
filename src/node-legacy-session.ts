@@ -38,14 +38,14 @@ export async function createNodeLegacySession(options:{domain:string;gameId:numb
   let binding=authoringBinding(options.domain,options.gameId,crypto.randomUUID());const origin='https://'+binding.domain;
   const interval=options.minRequestIntervalMs??1000;
   if(!Number.isFinite(interval)||interval<0)throw new Error('Invalid request interval');
-  let active=true,principal:string|undefined;
+  let active=true,principal:string|undefined,retiredCode:'session-changed'|'human-verification-required'='session-changed';
   const state=queues.get(origin)??{tail:Promise.resolve(),lastRequest:0};queues.set(origin,state);
-  const fence=()=>{if(!active)throw new AuthoringApiError('session-changed');};
+  const fence=()=>{if(!active)throw new AuthoringApiError(retiredCode);};
   const read=async(path:string,recipe?:LegacyRecipe,signal?:AbortSignal):Promise<LegacyPage>=>{
     fence();signal?.throwIfAborted();
     const wait=Math.max(0,state.lastRequest+interval-Date.now());if(wait)await new Promise(resolve=>setTimeout(resolve,wait));
     fence();signal?.throwIfAborted();
-    if(await digest(JSON.stringify(parseLegacyCookieJar(await options.credential(),binding.domain)))!==fingerprint){active=false;throw new AuthoringApiError('session-changed');}
+    if(await digest(JSON.stringify(parseLegacyCookieJar(await options.credential(),binding.domain)))!==fingerprint){active=false;retiredCode='session-changed';throw new AuthoringApiError('session-changed');}
     fence();signal?.throwIfAborted();state.lastRequest=Date.now();
     const url=new URL(path,origin);
     const cookies=original.cookies.filter(cookie=>(cookie.expires===-1||cookie.expires*1000>Date.now())&&(url.pathname===cookie.path||url.pathname.startsWith(cookie.path.endsWith('/')?cookie.path:cookie.path+'/'))).sort((a,b)=>b.path.length-a.path.length);
@@ -55,9 +55,9 @@ export async function createNodeLegacySession(options:{domain:string;gameId:numb
     let response:Response;
     try {response=await (options.fetch??fetch)(url,{method:recipe?.method??'GET',redirect:'manual',cache:'no-store',headers:{Cookie:cookies.map(cookie=>cookie.name+'='+cookie.value).join('; '),...(original.userAgent?{'User-Agent':original.userAgent}:{}),...(recipe?.body===undefined?{}:{'Content-Type':'application/x-www-form-urlencoded'})},body,signal:signal?AbortSignal.any([signal,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000)});}catch{if(recipe?.effect==='mutation')throw new UncertainLegacyMutation();throw new Error('Legacy session request failed');}
     if(response.status>=300&&response.status<400) {
-      if(recipe?.effect==='mutation')return {status:response.status,url:url.href,html:''};
       const location=new URL(response.headers.get('Location')??'/',origin);
-      if(location.origin===origin&&location.pathname==='/NotHumanRequest.aspx')throw new Error('Legacy human-verification checkpoint: wait 30 minutes or use the site login UI; no automatic retry');
+      if(location.origin===origin&&location.pathname.toLowerCase()==='/nothumanrequest.aspx'){retiredCode='human-verification-required';active=false;throw new AuthoringApiError('human-verification-required','Legacy human-verification checkpoint: complete verification manually in the browser, then re-read and reconcile before continuing; no automatic retry');}
+      if(recipe?.effect==='mutation')return {status:response.status,url:url.href,html:''};
       throw new Error('Legacy authorization/redirect checkpoint; no automatic login or retry');
     }
     const contentType=response.headers.get('Content-Type')??'',expectedJson=recipe?.kind==='statistics-json';
@@ -66,14 +66,41 @@ export async function createNodeLegacySession(options:{domain:string;gameId:numb
     try{for(;;){const part=await reader.read();if(part.done)break;size+=part.value.length;if(size>2_000_000)throw new Error('Legacy page exceeds host limit');chunks.push(part.value);}}catch(error){if(recipe?.effect==='mutation')throw new UncertainLegacyMutation();throw error;}finally{void reader.cancel().catch(()=>{});reader.releaseLock();}
     const bytes=new Uint8Array(size);let at=0;for(const chunk of chunks){bytes.set(chunk,at);at+=chunk.length;}
     const charset=response.headers.get('Content-Type')?.match(/charset\s*=\s*["']?([\w-]+)/i)?.[1]??'utf-8';
-    return {status:response.status,url:response.url||url.href,html:new TextDecoder(charset,{fatal:true}).decode(bytes)};
+    const page:LegacyPage={status:response.status,url:response.url||url.href,html:new TextDecoder(charset,{fatal:true}).decode(bytes)};
+    if(!expectedJson&&isHumanVerificationPage(page,origin)){retiredCode='human-verification-required';active=false;throw new AuthoringApiError('human-verification-required','Legacy human-verification checkpoint: complete verification manually in the browser, then re-read and reconcile before continuing; no automatic retry');}
+    return page;
   };
-  const pageIdentity=async(page:LegacyPage)=>{
-    const nodes=legacyNodes(parse(page.html));
+  const hasAuthenticatedHeader=(nodes:ReturnType<typeof legacyNodes>)=>{
     const attr=(node:typeof nodes[number],name:string)=>'attrs' in node?node.attrs.find(row=>row.name===name)?.value:undefined;
     const markers=nodes.filter(node=>'tagName' in node&&node.tagName==='a'&&attr(node,'href')==='/UserDetails.aspx'&&(attr(node,'class')??'').split(/\s+/).includes('white')&&(attr(node,'class')??'').split(/\s+/).includes('bold'));
-    if(markers.length!==1||!nodes.some(node=>attr(node,'id')==='lnkUserName'&&attr(node,'href')==='/UserDetails.aspx')||!nodes.some(node=>attr(node,'href')==='/Login.aspx?action=logout')||!nodes.some(node=>'tagName' in node&&node.tagName==='form'&&(attr(node,'id')==='LevelsCreateForm'||attr(node,'name')==='LevelsCreateForm')))throw new Error('Legacy authenticated author/CAPTCHA checkpoint; no retry');
+    const ok=markers.length===1&&nodes.some(node=>attr(node,'id')==='lnkUserName'&&attr(node,'href')==='/UserDetails.aspx')&&nodes.some(node=>attr(node,'href')==='/Login.aspx?action=logout');
+    return {ok,markers,attr};
+  };
+  const isHumanVerificationPage=(page:LegacyPage,expectedOrigin:string):boolean=>{
+    try{const parsedUrl=new URL(page.url,expectedOrigin);if(parsedUrl.origin===expectedOrigin&&parsedUrl.pathname.toLowerCase()==='/nothumanrequest.aspx')return true;}catch{/* ignore */}
+    const nodes=legacyNodes(parse(page.html));
+    const {ok,attr}=hasAuthenticatedHeader(nodes);
+    if(ok)return false;
+    return nodes.some(node=>{
+      if(!('tagName' in node))return false;
+      if(node.tagName==='form'&&/nothumanrequest\.aspx/i.test(attr(node,'action')??''))return true;
+      if(node.tagName==='img'&&/(?:captcha|kcaptcha)/i.test((attr(node,'src')??'')+' '+(attr(node,'id')??'')))return true;
+      if(node.tagName==='input'&&/captcha/i.test((attr(node,'name')??'')+' '+(attr(node,'id')??'')))return true;
+      if(node.tagName==='div'&&/\b(?:g-recaptcha|cf-turnstile|h-captcha)\b/i.test(attr(node,'class')??''))return true;
+      return false;
+    });
+  };
+  const headerPrincipal=async(page:LegacyPage,requireLevelsForm:boolean):Promise<string|undefined>=>{
+    const nodes=legacyNodes(parse(page.html));
+    const {ok:hasHeader,markers,attr}=hasAuthenticatedHeader(nodes);
+    if(!hasHeader)return undefined;
+    if(requireLevelsForm&&!nodes.some(node=>'tagName' in node&&node.tagName==='form'&&(attr(node,'id')==='LevelsCreateForm'||attr(node,'name')==='LevelsCreateForm')))return undefined;
     const login=legacyNodes(markers[0]).filter(node=>'value' in node).map(node=>'value' in node?node.value:'').join('').trim();if(!login||login.length>200)throw new Error('Legacy principal unavailable');return digest(binding.domain+':'+login);
+  };
+  const pageIdentity=async(page:LegacyPage)=>{
+    const observed=await headerPrincipal(page,true);
+    if(!observed)throw new Error('Legacy authenticated author/CAPTCHA checkpoint; no retry');
+    return observed;
   };
   const identity=async(signal?:AbortSignal)=>pageIdentity(await read('/Administration/Games/LevelManager.aspx?gid='+binding.gameId,undefined,signal));
   if(options.persistentBinding){
@@ -83,30 +110,31 @@ export async function createNodeLegacySession(options:{domain:string;gameId:numb
   return {binding,supportsFileUpload:true,async currentBinding(){fence();return binding;},async dispatch(recipe,signal){
     validateLegacyRecipe(recipe,binding);fence();
     const task=state.tail.then(async()=>{
-      fence();const current=parseLegacyCookieJar(await options.credential(),binding.domain);if(await digest(JSON.stringify(current))!==fingerprint){active=false;throw new AuthoringApiError('session-changed');}
+      fence();const current=parseLegacyCookieJar(await options.credential(),binding.domain);if(await digest(JSON.stringify(current))!==fingerprint){active=false;retiredCode='session-changed';throw new AuthoringApiError('session-changed');}
       if(recipe.kind==='level-index'){
         const page=await read(recipe.path,recipe,signal),observed=await pageIdentity(page);
-        if(principal&&principal!==observed){active=false;throw new AuthoringApiError('session-changed');}principal=observed;
-        if(await digest(JSON.stringify(parseLegacyCookieJar(await options.credential(),binding.domain)))!==fingerprint){active=false;throw new AuthoringApiError('session-changed');}
+        if(principal&&principal!==observed){active=false;retiredCode='session-changed';throw new AuthoringApiError('session-changed');}principal=observed;
+        if(await digest(JSON.stringify(parseLegacyCookieJar(await options.credential(),binding.domain)))!==fingerprint){active=false;retiredCode='session-changed';throw new AuthoringApiError('session-changed');}
         return page;
       }
       if(recipe.effect==='read'){
-        // Check the account before reading; immutable credentials are also checked
-        // after the response. Mutations retain independent before/after identity reads.
-        const observed=await identity(signal);
-        if(principal&&principal!==observed){active=false;throw new AuthoringApiError('session-changed');}principal=observed;
+        // Verify principal directly from pages carrying the authenticated header to avoid
+        // an extra LevelManager.aspx request per read; fall back when header is absent.
         const page=await read(recipe.path,recipe,signal);
-        if(await digest(JSON.stringify(parseLegacyCookieJar(await options.credential(),binding.domain)))!==fingerprint){active=false;throw new AuthoringApiError('session-changed');}
+        const inlinePrincipal=recipe.kind==='statistics-json'?undefined:await headerPrincipal(page,false);
+        const observed=inlinePrincipal??await identity(signal);
+        if(principal&&principal!==observed){active=false;retiredCode='session-changed';throw new AuthoringApiError('session-changed');}principal=observed;
+        if(await digest(JSON.stringify(parseLegacyCookieJar(await options.credential(),binding.domain)))!==fingerprint){active=false;retiredCode='session-changed';throw new AuthoringApiError('session-changed');}
         return page;
       }
-      const before=await identity(signal);if(principal&&principal!==before){active=false;throw new AuthoringApiError('session-changed');}principal=before;
+      const before=await identity(signal);if(principal&&principal!==before){active=false;retiredCode='session-changed';throw new AuthoringApiError('session-changed');}principal=before;
       const page=await read(recipe.path,recipe,signal);
-      if(await identity(signal)!==principal){active=false;throw new AuthoringApiError(recipe.effect==='mutation'?'unknown-after-dispatch':'session-changed');}
-      if(await digest(JSON.stringify(parseLegacyCookieJar(await options.credential(),binding.domain)))!==fingerprint){active=false;throw new AuthoringApiError(recipe.effect==='mutation'?'unknown-after-dispatch':'session-changed');}
+      const inlineAfter=page.html?await headerPrincipal(page,false):undefined;
+      if(inlineAfter&&inlineAfter!==principal){active=false;retiredCode='session-changed';throw new AuthoringApiError('unknown-after-dispatch');}
+      if(await digest(JSON.stringify(parseLegacyCookieJar(await options.credential(),binding.domain)))!==fingerprint){active=false;retiredCode='session-changed';throw new AuthoringApiError('unknown-after-dispatch');}
       return page;
     }).catch(error=>{
       // No request is retried here. The durable executor journal owns replay prevention.
-      // A later GET checks principal before reading and credentials on both sides; writes also recheck principal afterward.
       // Authentication, redirects, malformed principal, cookie rotation and ordinary read failures retire the port.
       if(!(error instanceof UncertainLegacyMutation))active=false;
       throw error;

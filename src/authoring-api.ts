@@ -16,9 +16,9 @@ export interface AuthoringApiPort {
   invalidate(): void;
 }
 export class AuthoringApiError extends Error {
-  readonly code: 'unsupported' | 'session-changed' | 'invalid-scope' | 'incomplete-read' | 'conflict' | 'unknown-after-dispatch';
-  constructor(code: AuthoringApiError['code']) {
-    super(`Authoring API: ${code}`); this.name = 'AuthoringApiError';
+  readonly code: 'unsupported' | 'session-changed' | 'human-verification-required' | 'invalid-scope' | 'incomplete-read' | 'conflict' | 'unknown-after-dispatch';
+  constructor(code: AuthoringApiError['code'], message?: string) {
+    super(message ?? `Authoring API: ${code}`); this.name = 'AuthoringApiError';
     this.code = code;
   }
 }

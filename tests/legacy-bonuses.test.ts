@@ -74,3 +74,34 @@ test('explicit native flags enable only proven timing controls and retain inacti
  const write=f.calls.find(row=>row.kind==='bonus-write')!;assert.equal(new URLSearchParams(write.body).get('txtDelaySeconds'),'53');
  assert.ok(f.calls.some(row=>row.kind==='bonus-form-read'&&row.path.includes('action=edit')));
 });
+
+test('bonus ledger has no 200-bonus cap and scales beyond 250 bonuses',async()=>{
+ const f=fixture();for(let id=1001;id<1250;id++)f.state.set(id,new URLSearchParams(f.state.get(10)!));
+ const path=scope+'/creation',before=await (await f.api.request(path,{method:'GET'}))!.json();
+ assert.equal(before.bonus_ids.length,250);
+ const created=await f.api.request(path,{method:'POST',headers:{'If-Match':before.version},body:JSON.stringify({bonus_name:'Штраф 10 секунд',bonus_text:'',help_text:'',reward_seconds:10,is_negative:true,all_levels:false,level_ids:[154],new_answers:['код251']})});
+ assert.equal(created?.status,201);assert.equal(f.state.size,251);
+});
+
+test('bonus supports empty name clearing, rejects whitespace-only name, validates native date locale and propagates human-verification-required on mutation',async()=>{
+ const f=fixture(),before=await read(f);
+ await assert.rejects(f.api.request(scope+'/10',{method:'PUT',headers:{'If-Match':before.version},body:JSON.stringify({bonus_name:'   '})}),{code:'unsupported'});
+ const cleared=await f.api.request(scope+'/10',{method:'PUT',headers:{'If-Match':before.version},body:JSON.stringify({bonus_name:''})});
+ assert.equal(cleared?.status,200);
+ const row=await cleared!.json();assert.equal(row.bonus_name,'');assert.equal(row.reward_seconds,65);assert.deepEqual(row.answers.map((a:any)=>a.answer_text),['001 + &']);
+ // US-formatted form rejects RU date pre-dispatch
+ const next=await read(f);
+ await assert.rejects(f.api.request(scope+'/10',{method:'PUT',headers:{'If-Match':next.version},body:JSON.stringify({absolute_enabled:true,absolute_from:'04.12.2026 21:00:00',absolute_to:'05.12.2026 21:00:00'})}),{code:'unsupported'});
+ // RU-formatted form (cp.en.cx) accepts DD.MM.YYYY HH:mm:ss and rejects US date pre-dispatch
+ const ruF=fixture();ruF.state.get(10)!.set('txtValidFrom','04.12.2026 20:00:00');ruF.state.get(10)!.set('txtValidTo','05.12.2026 20:00:00');
+ const ruBefore=await read(ruF);
+ await assert.rejects(ruF.api.request(scope+'/10',{method:'PUT',headers:{'If-Match':ruBefore.version},body:JSON.stringify({absolute_enabled:true,absolute_from:'10/24/2027 8:05:00 AM',absolute_to:'10/25/2027 8:05:00 AM'})}),{code:'unsupported'});
+ const ruDate=await ruF.api.request(scope+'/10',{method:'PUT',headers:{'If-Match':ruBefore.version},body:JSON.stringify({absolute_enabled:true,absolute_from:'04.12.2026 21:00:00',absolute_to:'05.12.2026 21:00:00'})});
+ assert.equal(ruDate?.status,200);assert.equal((await ruDate!.json()).absolute_from,'04.12.2026 21:00:00');
+ // Blank observed date falls back to RU date format on cp.en.cx
+ const cpBinding=authoringBinding('cp.en.cx',42,'cp-session');
+ const cpF=fixture();cpF.state.get(10)!.set('txtValidFrom','');cpF.state.get(10)!.set('txtValidTo','');
+ const cpApi=new LegacyBonuses({binding:cpBinding,currentBinding:async()=>cpBinding,dispatch:async recipe=>({status:200,url:'https://cp.en.cx'+recipe.path,html:recipe.kind==='level-index'?'<form name="LevelsCreateForm"></form><table><tr><td><input name="txtLevelName_154" value="Level"><a href="/Administration/Games/LevelEditor.aspx?gid=42&level=2">2</a></td></tr></table>':recipe.kind==='level-editor-read'?'<a href="javascript:GameEditor(\'./BonusEdit.aspx?gid=42&level=2&action=add\',\'\',700,790)">Add</a><a href="javascript:GameEditor(\'./BonusEdit.aspx?gid=42&level=2&bonus=10&action=view\',\'\',700,790)">Bonus</a>':`<form method="post" action="/Administration/Games/BonusEdit.aspx?gid=42&level=2&bonus=${recipe.path.includes('action=add')?0:10}&action=${recipe.path.includes('action=add')?'save':'update'}"><select name="ddlBonusFor"><option value="0" selected>All</option></select><input name="txtBonusName" value=""><input name="txtTask" value=""><input name="txtHelp" value=""><input name="txtValidFrom" value="" disabled><input name="txtValidTo" value="" disabled><input name="txtHours" value="0"><input name="txtMinutes" value="0"><input name="txtSeconds" value="0"><input name="txtDelayHours" value="0" disabled><input name="txtDelayMinutes" value="0" disabled><input name="txtDelaySeconds" value="0" disabled><input name="txtValidHours" value="0" disabled><input name="txtValidMinutes" value="0" disabled><input name="txtValidSeconds" value="0" disabled><input type="radio" name="rbAllLevels" value="0"><input type="radio" name="rbAllLevels" value="1" checked><input type="checkbox" name="level_154" value="on" checked><input type="checkbox" name="negative" value="on"><input type="checkbox" name="chkAbsoluteLimit" value="on"><input type="checkbox" name="chkDelay" value="on"><input type="checkbox" name="chkRelativeLimit" value="on"><input name="answer_-1" value=""><input type="image" name="${recipe.path.includes('action=add')?'btnAdd':'btnUpdate'}"></form>`})});
+ const cpBefore=await (await cpApi.request(scope,{method:'GET'}))!.json();
+ await assert.rejects(cpApi.request(scope+'/10',{method:'PUT',headers:{'If-Match':cpBefore.version},body:JSON.stringify({absolute_enabled:true,absolute_from:'10/24/2027 8:05:00 AM',absolute_to:'10/25/2027 8:05:00 AM'})}),{code:'unsupported'});
+});

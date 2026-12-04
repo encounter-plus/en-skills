@@ -39,11 +39,12 @@ export class LegacyAnswers {
    const unique=(marker:string)=>{const found=nodes.filter(node=>extraAttr(node,'id')===marker);if(found.length!==1||!('tagName'in found[0]))return extraFail();return found[0];};
    const add=unique('divSectorsAnswersAdd_'+id),holder=unique('divSectorsAddAnswersRows_'+id);if(!extraNodes(add).includes(holder)||extraNodes(holder).some(node=>extraAttr(node,'name')!==undefined))return extraFail();
    const titles=extraNodes(manage).filter(node=>extraTag(node)==='span'&&(extraAttr(node,'id')??'').endsWith('_lblSectorName'));if(titles.length!==1)return extraFail();
-   for(const action of ['renamesector','delsector']){const links=extraNodes(manage).filter(node=>{const raw=extraAttr(node,'href');if(!raw)return false;const u=new URL(raw,`https://${this.#binding.domain}`);return u.origin===`https://${this.#binding.domain}`&&u.pathname==='/Administration/Games/LevelEditor.aspx'&&[...u.searchParams.keys()].sort().join(',')===['gid','level','swanswers',action].sort().join(',')&&u.searchParams.get('gid')===String(this.#binding.gameId)&&u.searchParams.get('level')===String(level.level_number)&&u.searchParams.get('swanswers')==='1'&&u.searchParams.get(action)===String(id);});if(links.length!==1)return extraFail();}
+   const name=extraNodes(titles[0]).filter(node=>'value'in node).map(node=>'value'in node?node.value:'').join('');
+   for(const action of ['renamesector','delsector']){const links=extraNodes(manage).filter(node=>{const raw=extraAttr(node,'href');if(!raw)return false;const u=new URL(raw,`https://${this.#binding.domain}`);return u.origin===`https://${this.#binding.domain}`&&u.pathname==='/Administration/Games/LevelEditor.aspx'&&[...u.searchParams.keys()].sort().join(',')===['gid','level','swanswers',action].sort().join(',')&&u.searchParams.get('gid')===String(this.#binding.gameId)&&u.searchParams.get('level')===String(level.level_number)&&u.searchParams.get('swanswers')==='1'&&u.searchParams.get(action)===String(id);});if(action==='delsector'?links.length!==1:(name===''?links.length>1:links.length!==1))return extraFail();}
    let form=holder.parentNode;while(form&&extraTag(form)!=='form')form='parentNode'in form?form.parentNode:null;if(!form||!('tagName'in form))return extraFail();
    const parsed=extraForm({...page,html:serializeOuter(form)},this.#binding,path,['ddlSector','saveanswers'],name=>/^ctl01_SectorsRepeater_ctl\d+_pnlNewAnswers_btnSave$/.test(name),'/Administration/Games/LevelEditor.aspx');
    const u=new URL(parsed.action,`https://${this.#binding.domain}`);if(u.searchParams.get('gid')!==String(this.#binding.gameId)||u.searchParams.get('level')!==String(level.level_number)||extraValue(parsed,'ddlSector')!==String(id)||extraValue(parsed,'saveanswers')!=='1'||parsed.fields.some(field=>/^txtAnswer_|^ddlAnswerFor_|^chkDeleteAnswer_/.test(field.name)))return extraFail();
-   const name=extraNodes(titles[0]).filter(node=>'value'in node).map(node=>'value'in node?node.value:'').join('');refs.push({id,form,container:holder,name,empty:true});
+   refs.push({id,form,container:holder,name,empty:true});
   }
   refs.sort((a,b)=>a.id-b.id);
   if(refs.length>500||new Set(refs.map(ref=>ref.id)).size!==refs.length)return extraFail();
@@ -71,7 +72,7 @@ export class LegacyAnswers {
   for(let slot=0;slot<10;slot++)if(extraValue(form,'txtAnswer_'+slot)!==''||extraValue(form,'ddlAnswerFor_'+slot)!=='0')return extraFail();
   return form;
  }
- async #recipientKind(signal?:AbortSignal):Promise<LegacyRecipientKind>{try{const path=`/GameDetails.aspx?gid=${this.#binding.gameId}`;return legacyRecipientKind(await this.#dispatch({kind:'game-read',effect:'read',method:'GET',path},signal),this.#binding);}catch(error){if(signal?.aborted||error instanceof AuthoringApiError&&error.code==='session-changed')throw error;return 'unknown';}}
+ async #recipientKind(signal?:AbortSignal):Promise<LegacyRecipientKind>{try{const path=`/GameDetails.aspx?gid=${this.#binding.gameId}`;return legacyRecipientKind(await this.#dispatch({kind:'game-read',effect:'read',method:'GET',path},signal),this.#binding);}catch(error){if(signal?.aborted||error instanceof AuthoringApiError&&['session-changed','human-verification-required'].includes(error.code))throw error;return 'unknown';}}
  async read(levelId:number,signal?:AbortSignal,preserveTarget?:number,includeCreation=false,deleteTarget=false,deleteSector?:number){
   const kind=await this.#recipientKind(signal);
   const level=await this.#level(levelId,signal),refs=await this.#sectors(level,signal),forms:LegacyAnswerSectorRead[]=[],answers:LegacyAnswer[]=[];
@@ -100,12 +101,13 @@ export class LegacyAnswers {
    const form=before.creation!,member=resolveLegacyRecipient(patch,recipientOptions(form,'ddlAnswerFor_0'),0,before.kind);const sector=form.fields.filter(field=>field.name==='ddlSector');if(sector.length!==1||!sector[0].options?.includes(String(patch.sector_id)))return extraFail();
    const fresh=await this.read(levelId,init.signal??undefined,undefined,true);if(fresh.body.version!==before.body.version||fresh.body.creation_preservation_version!==before.body.creation_preservation_version)return new Response(null,{status:409});
    const controls=new URLSearchParams(fresh.creation!.controls);controls.set('txtAnswer_0',patch.answer_text);controls.set('ddlAnswerFor_0',String(member));controls.set('ddlSector',String(patch.sector_id));
-   try{await this.#dispatch({kind:'answer-create',effect:'mutation',method:'POST',path:fresh.creation!.action,body:controls.toString()},init.signal??undefined);}catch{/* Reconcile without repeating the write. */}
+   let dispatchUncertain=false;
+   try{await this.#dispatch({kind:'answer-create',effect:'mutation',method:'POST',path:fresh.creation!.action,body:controls.toString()},init.signal??undefined);}catch(error){if(error instanceof AuthoringApiError&&error.code==='human-verification-required')throw error;dispatchUncertain=true;/* Reconcile without repeating the write. */}
    try{const after=await this.read(levelId,init.signal??undefined,undefined,true),oldIds=new Set(before.body.answers.map(row=>row.answer_id)),created=after.body.answers.filter(row=>!oldIds.has(row.answer_id));
     if(after.level.level_number!==before.level.level_number||after.body.creation_preservation_version!==before.body.creation_preservation_version||!before.body.answer_form_proofs.every(proof=>after.body.answer_form_proofs.some(row=>row.sector_id===proof.sector_id&&row.preservation_version===proof.preservation_version))||created.length!==1||created[0].answer_text!==patch.answer_text||created[0].sector_id!==patch.sector_id||created[0].for_member_id!==member||JSON.stringify(after.body.answers.filter(row=>oldIds.has(row.answer_id)))!==JSON.stringify(before.body.answers)||JSON.stringify(after.body.sectors)!==JSON.stringify(before.body.sectors))throw new Error();
     for(const old of before.forms){const current=after.forms.find(row=>row.id===old.id);if(!current||!extraPreserved(old.form,current.form,created[0].sector_id===old.id?['txtAnswer_'+created[0].answer_id,'ddlAnswerFor_'+created[0].answer_id,'chkDeleteAnswer_'+created[0].answer_id]:[]))throw new Error();}
     return Response.json({...after.body,created_answer_id:created[0].answer_id});
-   }catch{throw new AuthoringApiError('unknown-after-dispatch');}
+   }catch(error){if(error instanceof AuthoringApiError&&error.code==='human-verification-required'){if(dispatchUncertain)Object.assign(error,{dispatchUncertain:true});throw error;}throw new AuthoringApiError('unknown-after-dispatch');}
   }
   if(!match[2])throw new AuthoringApiError('unsupported');const expected=new Headers(init.headers).get('If-Match');if(!expected||expected!==before.body.version)return new Response(null,{status:409});
   const id=Number(match[2]),owner=before.forms.find(form=>form.answers.some(row=>row.answer_id===id));if(!owner)return extraFail();let desired:string|undefined,member=owner.answers.find(row=>row.answer_id===id)!.for_member_id;
@@ -115,12 +117,13 @@ export class LegacyAnswers {
   const afterFormRead=await this.read(levelId,init.signal??undefined);if(afterFormRead.body.version!==before.body.version)return new Response(null,{status:409});
   const controls=new URLSearchParams(form.controls);if(method==='PUT'){controls.set('txtAnswer_'+id,desired!);controls.set('ddlAnswerFor_'+id,String(member));}else {const checkbox=form.fields.filter(row=>row.name==='chkDeleteAnswer_'+id&&!row.disabled);if(checkbox.length!==1||checkbox[0].values.length!==1||checkbox[0].values[0]!==String(id))return extraFail();controls.append('chkDeleteAnswer_'+id,checkbox[0].values[0]);}
   const action=new URL(form.action,`https://${this.#binding.domain}`);if(action.searchParams.get('gid')!==String(this.#binding.gameId)||action.searchParams.get('level')!==String(before.level.level_number))return extraFail();
-  try{await this.#dispatch({kind:'answer-write',effect:'mutation',method:'POST',path:form.action,body:controls.toString()},init.signal??undefined);}catch{/* Read back without repeating the POST. */}
+  let dispatchUncertain=false;
+  try{await this.#dispatch({kind:'answer-write',effect:'mutation',method:'POST',path:form.action,body:controls.toString()},init.signal??undefined);}catch(error){if(error instanceof AuthoringApiError&&error.code==='human-verification-required')throw error;dispatchUncertain=true;/* Read back without repeating the POST. */}
   try{
    const after=await this.read(levelId,init.signal??undefined,preserveTarget,false,deleting,method==='DELETE'?owner.id:undefined);if(after.level.level_number!==before.level.level_number||after.body.preservation_version!==before.body.preservation_version)throw new Error();
    const expectedAnswers=method==='DELETE'?before.body.answers.filter(row=>row.answer_id!==id):before.body.answers.map(row=>row.answer_id===id?{answer_id:row.answer_id,answer_text:desired!,sector_id:row.sector_id,...legacyRecipientFields(member,row.recipient.options,before.kind)}:row);if(JSON.stringify(after.body.answers)!==JSON.stringify(expectedAnswers)||JSON.stringify(after.body.sectors)!==JSON.stringify(before.body.sectors))throw new Error();
    for(const sector of before.forms){const actual=after.forms.find(row=>row.id===sector.id);if(!actual&&method==='DELETE'&&sector.id===owner.id&&sector.answers.length===1&&after.refs.some(ref=>ref.id===sector.id&&ref.empty))continue;if(!actual||!extraPreserved(sector.form,actual.form,sector.id===owner.id?method==='PUT'?['txtAnswer_'+id,'ddlAnswerFor_'+id]:['txtAnswer_'+id,'ddlAnswerFor_'+id,'chkDeleteAnswer_'+id]:[]))throw new Error();}
    return Response.json(after.body);
-  }catch{throw new AuthoringApiError('unknown-after-dispatch');}
+  }catch(error){if(error instanceof AuthoringApiError&&error.code==='human-verification-required'){if(dispatchUncertain)Object.assign(error,{dispatchUncertain:true});throw error;}throw new AuthoringApiError('unknown-after-dispatch');}
  }
 }
